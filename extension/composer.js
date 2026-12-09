@@ -2,7 +2,6 @@ const params = new URLSearchParams(location.hash.slice(1));
 const scope = params.get('scope'), composer = params.get('composer'), thread = params.get('thread') || '';
 const form = document.querySelector('form'), text = document.querySelector('textarea');
 const status = document.querySelector('#status'), send = document.querySelector('#send');
-const encryptToggle = document.querySelector('#encrypt');
 const nativeDraftPanel = document.querySelector('#native-draft');
 const preview = nativeDraftPanel.querySelector('pre'), clearDraftButton = document.querySelector('#clear-native-draft');
 const placeholder = params.get('placeholder')?.trim() || (thread ? '回覆對話串…' : '輸入訊息…');
@@ -87,16 +86,12 @@ clearDraftButton.addEventListener('click', async () => {
   }
 });
 function render() {
-  const encrypted = encryptToggle.checked, id = state?.defaultKeyId;
-  document.querySelector('#mode-title').textContent = encrypted ? (thread ? '🔒 加密回覆對話串' : '🔒 加密訊息') : (thread ? '明文回覆對話串' : '明文訊息');
-  document.querySelector('#key').textContent = !scope ? '無法辨識此對話，已阻止送出' : state?.overlayVisible === false ? '覆蓋輸入框已隱藏' : !encrypted ? '這則訊息將以明文送出' : id ? `Key: ${id}` : '尚未設定金鑰：請至擴充套件設定產生或匯入金鑰';
-  send.textContent = encrypted ? '加密並送出' : '明文送出';
+  const id = state?.defaultKeyId;
+  document.querySelector('#mode-title').textContent = thread ? '🔒 加密回覆對話串' : '🔒 加密訊息';
+  document.querySelector('#key').textContent = !scope ? '無法辨識此對話，已阻止送出' : state?.overlayVisible === false ? '覆蓋輸入框已隱藏' : id ? `Key: ${id}` : '尚未設定金鑰：請至擴充套件設定產生或匯入金鑰';
   clearDraftButton.disabled = busy || clearingDraft;
-  encryptToggle.disabled = busy;
-  send.disabled = busy || clearingDraft || !state || !scope || state.overlayVisible === false || (encrypted && !id);
+  send.disabled = busy || clearingDraft || !scope || state?.overlayVisible === false || !id;
 }
-// Each main/thread composer starts encrypted; changing mode preserves its draft.
-encryptToggle.addEventListener('change', () => { if (nativeDraftPanel.hidden) status.textContent = ''; render(); });
 let draftWrites = Promise.resolve();
 const draftKey = `draft:${composer}`;
 function saveDraft(value) {
@@ -113,15 +108,15 @@ async function refresh() {
     const result = await chrome.runtime.sendMessage({type:'state'});
     if (!result.ok) throw new Error(result.error);
     state = result; render();
-  } catch { state = null; encryptToggle.disabled = busy; status.textContent = '擴充套件已失效，請重新整理 Slack'; send.disabled = true; }
+  } catch { state = null; status.textContent = '擴充套件已失效，請重新整理 Slack'; send.disabled = true; }
 }
 form.addEventListener('submit', async event => {
   event.preventDefault();
   if (busy || !text.value.trim() || send.disabled) return;
   const draft = text.value;
-  busy = true; text.readOnly = true; send.disabled = true; encryptToggle.disabled = true; status.textContent = encryptToggle.checked ? '加密送出中…' : '明文送出中…';
+  busy = true; text.readOnly = true; send.disabled = true; status.textContent = '加密送出中…';
   try {
-    const result = await chrome.runtime.sendMessage({type:'send', scope, composer, encrypt:encryptToggle.checked, text:draft});
+    const result = await chrome.runtime.sendMessage({type:'send', scope, composer, encrypt:true, text:draft});
     if (!result.ok) throw new Error(result.error);
     showNativeDraft('');
     text.value = ''; await saveDraft(''); status.textContent = 'Slack 已清空輸入框，請確認訊息送達';
@@ -129,7 +124,7 @@ form.addEventListener('submit', async event => {
     status.textContent = error.message;
     try { showNativeDraft(await requestNativeDraft('native-draft')); } catch {}
   }
-  finally { busy = false; text.readOnly = false; encryptToggle.disabled = false; await refresh(); }
+  finally { busy = false; text.readOnly = false; await refresh(); }
 });
 text.addEventListener('keydown', event => {
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
@@ -137,15 +132,15 @@ text.addEventListener('keydown', event => {
   }
 });
 chrome.storage.onChanged.addListener((_, area) => { if (area === 'local') refresh(); });
-async function initialize() {
-  if (scope) {
-    try {
-      showNativeDraft(await requestNativeDraft('native-draft'));
-      if (!nativeDraftPanel.hidden) status.textContent = 'Slack 原生輸入框有草稿或待確認密文';
-    } catch { /* The send path checks the editor again. */ }
-  }
-  await refresh();
+async function refreshNativeDraft() {
+  if (!scope || busy || clearingDraft) return;
+  try {
+    const draft = await requestNativeDraft('native-draft');
+    if (!busy && !clearingDraft) showNativeDraft(draft);
+  } catch { /* The send path checks the editor again. */ }
 }
+window.addEventListener('focus', refreshNativeDraft);
 renderPlaceholder();
 render();
-initialize();
+refreshNativeDraft();
+refresh();

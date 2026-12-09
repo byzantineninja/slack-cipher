@@ -12,7 +12,8 @@ button:disabled { opacity: .5; cursor: default; } .secondary { background: #666;
 
 .danger { background: #a12b35; } .toggle { display: flex; align-items: center; gap: 8px; } .toggle input { width: auto; margin: 0; } dialog { max-width: 320px; border: 1px solid #888; border-radius: 8px; } dialog::backdrop { background: #0007; }
 
-.composer .toggle { margin: 0; } .composer #key { margin-top: 4px; }
+.composer #mode-title, .composer #key { padding-inline-end: 26px; }
+.composer #key { margin-top: 4px; }
 
 .composer-feedback { min-width: 0; flex: 1; }
 .composer #send { flex-shrink: 0; }

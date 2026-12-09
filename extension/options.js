@@ -56,7 +56,7 @@ async function refresh() {
   }
   document.querySelector('#default-key').hidden = Boolean(defaultKeyId) || !ids.length;
   document.querySelector('#show-overlay').checked = overlayVisible !== false;
-  document.querySelector('#overlay-state').textContent = overlayVisible !== false ? '已顯示覆蓋輸入框，可在輸入框內切換加密或明文' : '已隱藏覆蓋輸入框，使用 Slack 原生輸入框';
+  document.querySelector('#overlay-state').textContent = overlayVisible !== false ? '已顯示覆蓋輸入框，可在 Slack 內收合' : '已隱藏覆蓋輸入框，使用 Slack 原生輸入框';
   await refreshDrafts();
 }
 async function refreshDrafts() {

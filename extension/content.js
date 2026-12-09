@@ -118,11 +118,12 @@
       throw error;
     }
   }
-  function removeComposer({root, host, editor, frame}) {
+  function removeComposer({root, host, editor, frame, toggle}) {
     root.classList.remove('slackenc-secure');
     editor.classList.remove('slackenc-editor-covered');
     host.classList.remove('slackenc-editor-host');
     frame.remove();
+    toggle.remove();
   }
   function restoreComposers() {
     for (const item of composers.values()) removeComposer(item);
@@ -220,7 +221,8 @@
   function installComposers() {
     for (const [id,item] of composers) {
       if (!item.root.contains(item.editor) || !item.frame.isConnected ||
-          item.frame.parentElement !== item.host || item.editor.parentElement !== item.host || !sameContext(item)) {
+          item.frame.parentElement !== item.host || item.toggle.parentElement !== item.host ||
+          item.editor.parentElement !== item.host || !sameContext(item)) {
         removeComposer(item);
         composers.delete(id);
       }
@@ -241,12 +243,34 @@
       const parts = composerPlaceholderParts(nativePlaceholder, placeholder, root, editor, target);
       if (parts.some(part => typeof part === 'object')) params.set('placeholderParts', JSON.stringify(parts));
       frame.src = composerUrl + '#' + params;
+      frame.id = `slackenc-${id}`;
 
-      host.classList.add('slackenc-editor-host');
-      root.classList.add('slackenc-secure');
-      editor.classList.add('slackenc-editor-covered');
-      editor.after(frame);
-      composers.set(id, {root,editor,host,frame,scope:target?.scope || '',thread:target?.thread || '',pane:target?.pane || null});
+      const toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.className = 'slackenc-composer-toggle';
+      toggle.setAttribute('aria-controls', frame.id);
+      const item = {root,editor,host,frame,toggle,scope:target?.scope || '',thread:target?.thread || '',pane:target?.pane || null};
+      function setExpanded(expanded) {
+        frame.classList.toggle('slackenc-hidden', !expanded);
+        host.classList.toggle('slackenc-editor-host', expanded);
+        root.classList.toggle('slackenc-secure', expanded);
+        editor.classList.toggle('slackenc-editor-covered', expanded);
+        toggle.textContent = expanded ? '−' : '🔒';
+        toggle.title = expanded ? '收合安全輸入框，使用 Slack 原生輸入框' : '展開安全輸入框';
+        toggle.setAttribute('aria-label', toggle.title);
+        toggle.setAttribute('aria-expanded', String(expanded));
+      }
+      toggle.addEventListener('click', event => {
+        event.stopPropagation();
+        if (root.classList.contains('slackenc-sending') || !sameContext(item)) return;
+        const expanded = frame.classList.contains('slackenc-hidden');
+        setExpanded(expanded);
+        if (expanded) frame.focus();
+        else editor.focus();
+      });
+      setExpanded(true);
+      editor.after(frame, toggle);
+      composers.set(id, item);
     });
   }
   function readMessages() {
@@ -304,7 +328,8 @@
     }
     if (!['deliver', 'native-draft', 'clear-native-draft'].includes(message.type)) return;
     const item = composers.get(message.composer);
-    if (!overlayVisible || !item || !item.scope || !item.frame.isConnected || item.root.classList.contains('slackenc-sending') ||
+    if (!overlayVisible || !item || !item.scope || !item.frame.isConnected || item.frame.classList.contains('slackenc-hidden') ||
+        item.root.classList.contains('slackenc-sending') ||
         item.scope !== message.scope || !item.root.contains(item.editor) || !sameContext(item)) {
       reply({ok:false,error:'頻道或輸入框已變更，草稿已保留'});
       return;

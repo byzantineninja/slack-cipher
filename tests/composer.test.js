@@ -22,26 +22,24 @@ function fixture(t, {key = 'abcdefghijkl', thread = '', nativeDraft = '', placeh
   w.eval(script);
   return {w,sent,rejectSend:() => {rejectSend = true;}};
 }
-test('composer switches encryption locally without clearing draft or needing a key for plaintext', async t => {
+test('composer requires a key and has no plaintext toggle', async t => {
   const f = fixture(t,{key:''}); await settle();
-  const text = f.w.document.querySelector('textarea'), toggle = f.w.document.querySelector('#encrypt'), send = f.w.document.querySelector('#send');
-  text.value = '保留我的草稿\n第二行';
-  assert.ok(toggle.checked); assert.ok(send.disabled);
-  toggle.checked = false; toggle.dispatchEvent(new f.w.Event('change'));
-  assert.equal(send.disabled,false); assert.equal(text.value,'保留我的草稿\n第二行');
-  assert.equal(send.textContent,'明文送出');
-  f.w.document.querySelector('form').dispatchEvent(new f.w.Event('submit',{cancelable:true})); await settle();
-  assert.equal(f.sent[0].encrypt,false); assert.equal(f.sent[0].text,'保留我的草稿\n第二行');
-  assert.equal(text.value,''); assert.equal(toggle.checked,false);
+  const {document} = f.w;
+  assert.equal(document.querySelector('input[type="checkbox"]'),null);
+  assert.ok(document.querySelector('#send').disabled);
+  document.querySelector('textarea').value = '保留我的草稿';
+  document.querySelector('form').dispatchEvent(new f.w.Event('submit',{cancelable:true})); await settle();
+  assert.deepEqual(f.sent,[]);
+  assert.equal(document.querySelector('textarea').value,'保留我的草稿');
 });
-test('new composers default to encryption; failure preserves draft and never retries as plaintext', async t => {
+test('composer encrypts every submission and preserves its draft on failure', async t => {
   const f = fixture(t,{thread:'1793685658.887849'}); await settle(); f.rejectSend();
   const text = f.w.document.querySelector('textarea'); text.value = 'secret';
   assert.match(f.w.document.querySelector('#mode-title').textContent,/加密回覆對話串/);
   f.w.document.querySelector('form').dispatchEvent(new f.w.Event('submit',{cancelable:true})); await settle();
   assert.equal(f.sent.length,1); assert.equal(f.sent[0].encrypt,true);
   assert.equal(text.value,'secret'); assert.match(f.w.document.querySelector('#status').textContent,/加密失敗/);
-  assert.equal(f.w.document.querySelector('#encrypt').disabled,false);
+  assert.equal(f.w.document.querySelector('#send').disabled,false);
 });
 
 test('uses the Slack placeholder and clears the displayed native draft without sending', async t => {

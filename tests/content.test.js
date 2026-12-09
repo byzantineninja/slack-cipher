@@ -41,7 +41,7 @@ test('cover only the native text editor, safely render plaintext, deliver cipher
   const frame = f.w.document.querySelector('iframe');
   assert.equal(f.editor.nextElementSibling,frame);
   assert.ok(f.editor.parentElement.classList.contains('slackenc-editor-host'));
-  assert.equal(root.querySelectorAll('button').length,1);
+  assert.ok(root.querySelector('[data-qa="texty_send_button"]'));
   assert.ok(f.editor.classList.contains('slackenc-editor-covered'));
   assert.equal(frameParams(frame).get('placeholder'),'訊息 Slack');
   const params = new URL(frame.src).hash.slice(1), composer = new URLSearchParams(params).get('composer');
@@ -54,6 +54,36 @@ test('cover only the native text editor, safely render plaintext, deliver cipher
   assert.equal(new URLSearchParams(new URL(f.w.document.querySelector('iframe').src).hash.slice(1)).get('scope'),'T123/C999');
   assert.equal(root.classList.contains('slackenc-hidden'),false);
   assert.equal((await f.deliver({composer})).ok,false);
+});
+test('collapses a single composer and restores the same iframe and both drafts', async t => {
+  const f = fixture({draft:'原生草稿'}); t.after(() => f.dom.window.close());
+  const thread = addThread(f);
+  await wait(200);
+  const host = f.editor.parentElement;
+  const frame = host.querySelector('iframe');
+  const toggle = host.querySelector('.slackenc-composer-toggle');
+  const composer = frameParams(frame).get('composer');
+  frame.src = 'about:blank';
+  frame.contentDocument.body.innerHTML = '<textarea>加密草稿</textarea>';
+  toggle.click();
+  assert.equal(toggle.getAttribute('aria-expanded'),'false');
+  assert.ok(frame.classList.contains('slackenc-hidden'));
+  assert.ok(!f.editor.classList.contains('slackenc-editor-covered'));
+  assert.ok(!host.classList.contains('slackenc-secure'));
+  assert.ok(thread.editor.classList.contains('slackenc-editor-covered'));
+  assert.equal((await f.deliver({composer})).ok,false);
+  assert.equal(f.editor.textContent,'原生草稿');
+  f.editor.textContent = '更新原生草稿';
+  toggle.click();
+  assert.equal(toggle.getAttribute('aria-expanded'),'true');
+  assert.ok(!frame.classList.contains('slackenc-hidden'));
+  assert.ok(f.editor.classList.contains('slackenc-editor-covered'));
+  assert.equal(host.querySelector('iframe'),frame);
+  assert.equal(frame.contentDocument.querySelector('textarea').value,'加密草稿');
+  assert.equal((await f.deliver({composer,type:'native-draft'})).draft,'更新原生草稿');
+  await f.setOverlay(false);
+  assert.ok(!toggle.isConnected);
+  assert.ok(!frame.isConnected);
 });
 test('moves a separate Slack placeholder into the iframe and hides its original layer', async t => {
   const f = fixture(); t.after(() => f.dom.window.close());
