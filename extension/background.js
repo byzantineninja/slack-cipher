@@ -70,10 +70,16 @@ async function handle(message, sender) {
     try { return {text:await decrypt(message.text, keys[id], message.scope)}; }
     catch { throw new Error('解密失敗：金鑰、頻道或密文不符'); }
   }
-  if (message.type === 'send') {
+  if (['send', 'native-draft', 'clear-native-draft'].includes(message.type)) {
     if (sender.url?.split('#')[0] !== chrome.runtime.getURL('composer.html') || !sender.tab) throw new Error('未授權');
     if (!/^T[A-Z0-9]+\/[CDG][A-Z0-9]+$/.test(message.scope)) throw new Error('無法辨識目前對話，已停止送出');
     if (!overlayVisible) throw new Error('覆蓋輸入框已隱藏，請使用 Slack 原生輸入框');
+    if (message.type !== 'send') {
+      const {type, scope, composer, expected} = message;
+      const response = await chrome.tabs.sendMessage(sender.tab.id, {type, scope, composer, expected}, {frameId:0});
+      if (!response?.ok) throw new Error(response?.error || '無法讀取 Slack 原生草稿');
+      return {draft:response.draft};
+    }
     if (typeof message.encrypt !== 'boolean') throw new Error('請明確選擇加密或明文送出');
     if (typeof message.text !== 'string' || !message.text.trim() || new TextEncoder().encode(message.text).length > 20000) throw new Error('請輸入 1–20000 bytes 的文字');
     const id = defaultKeyId;

@@ -8,7 +8,7 @@ const scope = 'T123/C456';
 const cipher = `⚿:abcdefghijkl:${encodeCompact(Uint8Array.from({length:29},(_,i) => i === 0 ? 1 : 0))}`;
 const wait = ms => new Promise(resolve => setTimeout(resolve,ms));
 function fixture({draft = '', decryptError = false, decryptScope = scope, noKey = false, workerDown = false} = {}) {
-  const dom = new JSDOM(`<div data-qa="message-text">${cipher}</div><div class="p-message_input"><div class="ql-editor" contenteditable="true" role="textbox">${draft}</div><button data-qa="texty_send_button">Send</button></div>`, {url:'https://app.slack.com/client/T123/C456',runScripts:'outside-only',pretendToBeVisual:true});
+  const dom = new JSDOM(`<div data-qa="message-text">${cipher}</div><div class="p-message_input"><div class="ql-editor" contenteditable="true" role="textbox" data-placeholder="訊息 Slack">${draft}</div><button data-qa="texty_send_button">Send</button></div>`, {url:'https://app.slack.com/client/T123/C456',runScripts:'outside-only',pretendToBeVisual:true});
   const {window:w} = dom;
   let listener, sent = [], sentTargets = [], decryptRequests = [], enabled = true, rejectNext = false, runtimeCalls = 0;
   const editor = w.document.querySelector('.ql-editor');
@@ -23,9 +23,9 @@ function fixture({draft = '', decryptError = false, decryptScope = scope, noKey 
       if (message.type === 'decrypt') { decryptRequests.push(message); return decryptError || message.scope !== decryptScope ? {ok:false,error:'尚未設定金鑰或頻道不符'} : {ok:true,text:'<img src=x onerror=alert(1)>秘密'}; }
     }}
   };
-  w.document.execCommand = (command, _, text) => { assert.equal(command,'insertText'); const selected = w.getSelection().getRangeAt(0).commonAncestorContainer;
+  w.document.execCommand = (command, _, text) => { assert.ok(['insertText','delete'].includes(command)); const selected = w.getSelection().getRangeAt(0).commonAncestorContainer;
     const target = (selected.nodeType === 1 ? selected : selected.parentElement).closest('.ql-editor');
-    target.textContent = text; return true; };
+    target.textContent = command === 'delete' ? '' : text; return true; };
   w.document.addEventListener('click', event => {
     if (!event.target.matches('[data-qa="texty_send_button"]')) return;
     const target = event.target.parentElement.querySelector('.ql-editor');
@@ -34,16 +34,15 @@ function fixture({draft = '', decryptError = false, decryptScope = scope, noKey 
   w.eval(script);
   return {dom,w,editor,sent,sentTargets,decryptRequests,get runtimeCalls() { return runtimeCalls; },rejectNextRequest:() => { rejectNext = true; },setOverlay:async value => { enabled = value; listener({type:'settings-changed',overlayVisible:value},{id:'test'},() => {}); },deliver:message => new Promise(resolve => listener({type:'deliver',encrypted:true,text:cipher,scope,...message},{id:'test'},resolve))};
 }
-test('keep native composer available, safely render plaintext, deliver ciphertext and restore on navigation', async t => {
+test('cover only the native text editor, safely render plaintext, deliver ciphertext and restore on navigation', async t => {
   const f = fixture(); t.after(() => f.dom.window.close()); await wait(250);
   const root = f.editor.closest('.p-message_input'); assert.equal(root.classList.contains('slackenc-hidden'),false);
   const frame = f.w.document.querySelector('iframe');
   assert.equal(f.editor.nextElementSibling,frame);
   assert.ok(f.editor.parentElement.classList.contains('slackenc-editor-host'));
   assert.equal(root.querySelectorAll('button').length,1);
-  f.editor.textContent = '從 Slack 原生輸入框送出';
-  root.querySelector('[data-qa="texty_send_button"]').click();
-  assert.deepEqual(f.sent.splice(0),['從 Slack 原生輸入框送出']);
+  assert.ok(f.editor.classList.contains('slackenc-editor-covered'));
+  assert.equal(frameParams(frame).get('placeholder'),'訊息 Slack');
   const params = new URL(frame.src).hash.slice(1), composer = new URLSearchParams(params).get('composer');
   const view = f.w.document.querySelector('.slackenc-plaintext');
   assert.equal(view.textContent,'<img src=x onerror=alert(1)>秘密'); assert.equal(view.querySelector('img'),null);
@@ -60,7 +59,13 @@ test('preserve native drafts and reject plaintext or stale composer delivery', a
   const composer = new URLSearchParams(new URL(f.w.document.querySelector('iframe').src).hash.slice(1)).get('composer');
   assert.equal((await f.deliver({composer})).ok,false); assert.equal(f.editor.textContent,'existing draft');
   assert.equal(f.editor.nextElementSibling.tagName,'IFRAME');
-  f.editor.textContent = '';
+  const read = await f.deliver({composer,type:'native-draft'});
+  assert.equal(read.draft,'existing draft');
+  f.editor.textContent = 'changed draft';
+  assert.equal((await f.deliver({composer,type:'clear-native-draft',expected:read.draft})).draft,'changed draft');
+  assert.equal(f.editor.textContent,'changed draft');
+  assert.equal((await f.deliver({composer,type:'clear-native-draft',expected:'changed draft'})).draft,'');
+  assert.equal(f.editor.textContent,'');
   assert.equal((await f.deliver({composer,text:'plaintext'})).ok,false);
   assert.equal((await f.deliver({composer:'stale'})).ok,false); assert.equal(f.sent.length,0);
 });
@@ -73,7 +78,7 @@ test('recycled message nodes discard old plaintext; missing key retains original
   assert.match(g.w.document.querySelector('.slackenc-error').textContent,/尚未設定金鑰/);
 });
 
-test('native input stays available in DMs, group DMs and channels without a key or worker', async t => {
+test('composer stays present in DMs, group DMs and channels without a key or worker', async t => {
   for (const workerDown of [false,true]) {
     const f = fixture({noKey:true,workerDown}); t.after(() => f.dom.window.close());
     for (const conversation of ['C789','D789','G789']) {
@@ -90,6 +95,7 @@ test('overlay visibility toggles only the extension input, keeps decryption, and
   const old = new URLSearchParams(new URL(f.w.document.querySelector('iframe').src).hash.slice(1)).get('composer');
   await f.setOverlay(false); await wait(200);
   assert.equal(f.w.document.querySelector('iframe'),null);
+  assert.equal(f.editor.classList.contains('slackenc-editor-covered'),false);
   assert.equal(f.editor.closest('.p-message_input').classList.contains('slackenc-hidden'),false);
   assert.ok(f.w.document.querySelector('.slackenc-plaintext'));
   assert.equal((await f.deliver({composer:old})).ok,false);

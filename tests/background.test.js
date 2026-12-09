@@ -141,3 +141,14 @@ test('short ID collisions cannot overwrite an existing key', async () => {
   assert.equal(data.keys[id],existing);
   delete data.keys[id];
 });
+
+test('only the extension composer can request or clear a native draft in its Slack tab', async () => {
+  const read = {type:'native-draft',scope:'T123/C456',composer:'abc'};
+  const clear = {...read,type:'clear-native-draft',expected:'原生草稿'};
+  assert.equal((await call(read,page)).ok,false);
+  assert.equal((await call(clear,page)).ok,false);
+  assert.equal((await call(read,composer)).ok,true);
+  assert.equal(delivered.message.type,'native-draft');
+  assert.equal((await call(clear,composer)).ok,true);
+  assert.deepEqual(delivered,{tab:7,message:clear,options:{frameId:0}});
+});

@@ -5,13 +5,18 @@ import {JSDOM} from 'jsdom';
 const html = await readFile(new URL('../extension/composer.html',import.meta.url),'utf8');
 const script = await readFile(new URL('../extension/composer.js',import.meta.url),'utf8');
 const settle = () => new Promise(resolve => setTimeout(resolve,20));
-function fixture(t, {key = 'abcdefghijkl', thread = ''} = {}) {
-  const dom = new JSDOM(html,{url:`https://extension.test/composer.html#scope=T123%2FC456&composer=test&thread=${thread}`,runScripts:'outside-only'});
+function fixture(t, {key = 'abcdefghijkl', thread = '', nativeDraft = '', placeholder = ''} = {}) {
+  const dom = new JSDOM(html,{url:`https://extension.test/composer.html#scope=T123%2FC456&composer=test&thread=${thread}&placeholder=${encodeURIComponent(placeholder)}`,runScripts:'outside-only'});
   t.after(() => dom.window.close());
   const {window:w} = dom, sent = [];
   let rejectSend = false;
   w.chrome = {runtime:{async sendMessage(message) {
     if (message.type === 'state') return {ok:true,defaultKeyId:key,overlayVisible:true};
+    if (message.type === 'native-draft') return {ok:true,draft:nativeDraft};
+    if (message.type === 'clear-native-draft') {
+      if (message.expected === nativeDraft) nativeDraft = '';
+      return {ok:true,draft:nativeDraft};
+    }
     sent.push(message); return rejectSend ? {ok:false,error:'加密失敗'} : {ok:true};
   }},storage:{session:{async set() {},async remove() {}},onChanged:{addListener() {}}}};
   w.eval(script);
@@ -37,4 +42,19 @@ test('new composers default to encryption; failure preserves draft and never ret
   assert.equal(f.sent.length,1); assert.equal(f.sent[0].encrypt,true);
   assert.equal(text.value,'secret'); assert.match(f.w.document.querySelector('#status').textContent,/加密失敗/);
   assert.equal(f.w.document.querySelector('#encrypt').disabled,false);
+});
+
+test('uses the Slack placeholder and clears the displayed native draft without sending', async t => {
+  const f = fixture(t,{placeholder:'回覆……',nativeDraft:'<b>待確認</b>\n第二行'}); await settle();
+  const {document} = f.w;
+  const text = document.querySelector('textarea'), panel = document.querySelector('#native-draft');
+  assert.equal(text.placeholder,'回覆……');
+  assert.equal(panel.hidden,false);
+  assert.equal(panel.querySelector('pre').textContent,'<b>待確認</b>\n第二行');
+  assert.equal(panel.querySelector('b'),null);
+  text.value = '新的訊息';
+  panel.querySelector('button').click(); await settle();
+  assert.equal(panel.hidden,true);
+  assert.equal(text.value,'新的訊息');
+  assert.equal(f.sent.length,0);
 });
