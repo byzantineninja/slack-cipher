@@ -23,9 +23,9 @@ function fixture({draft = '', decryptError = false, decryptScope = scope, noKey 
       if (message.type === 'decrypt') { decryptRequests.push(message); return decryptError || message.scope !== decryptScope ? {ok:false,error:'尚未設定金鑰或頻道不符'} : {ok:true,text:'<img src=x onerror=alert(1)>秘密'}; }
     }}
   };
-  w.document.execCommand = (command, _, text) => { assert.ok(['insertText','delete'].includes(command)); const selected = w.getSelection().getRangeAt(0).commonAncestorContainer;
+  w.document.execCommand = (command, _, text) => { assert.equal(command,'insertText'); const selected = w.getSelection().getRangeAt(0).commonAncestorContainer;
     const target = (selected.nodeType === 1 ? selected : selected.parentElement).closest('.ql-editor');
-    target.textContent = command === 'delete' ? '' : text; return true; };
+    target.textContent = text; return true; };
   w.document.addEventListener('click', event => {
     if (!event.target.matches('[data-qa="texty_send_button"]')) return;
     const target = event.target.parentElement.querySelector('.ql-editor');
@@ -37,18 +37,13 @@ function fixture({draft = '', decryptError = false, decryptScope = scope, noKey 
 test('keep native composer available, safely render plaintext, deliver ciphertext and restore on navigation', async t => {
   const f = fixture(); t.after(() => f.dom.window.close()); await wait(250);
   const root = f.editor.closest('.p-message_input'); assert.equal(root.classList.contains('slackenc-hidden'),false);
-  const frame = f.w.document.querySelector('iframe'); assert.equal(f.editor.previousElementSibling,frame.parentElement);
-  assert.ok(f.editor.classList.contains('slackenc-editor-covered'));
-  const mode = frame.parentElement.querySelector('button');
-  mode.click();
-  assert.equal(frame.hidden,true);
-  assert.equal(f.editor.classList.contains('slackenc-editor-covered'),false);
+  const frame = f.w.document.querySelector('iframe');
+  assert.equal(f.editor.nextElementSibling,frame);
+  assert.ok(f.editor.parentElement.classList.contains('slackenc-editor-host'));
+  assert.equal(root.querySelectorAll('button').length,1);
   f.editor.textContent = '從 Slack 原生輸入框送出';
   root.querySelector('[data-qa="texty_send_button"]').click();
   assert.deepEqual(f.sent.splice(0),['從 Slack 原生輸入框送出']);
-  mode.click();
-  assert.equal(frame.hidden,false);
-  assert.ok(f.editor.classList.contains('slackenc-editor-covered'));
   const params = new URL(frame.src).hash.slice(1), composer = new URLSearchParams(params).get('composer');
   const view = f.w.document.querySelector('.slackenc-plaintext');
   assert.equal(view.textContent,'<img src=x onerror=alert(1)>秘密'); assert.equal(view.querySelector('img'),null);
@@ -64,18 +59,8 @@ test('preserve native drafts and reject plaintext or stale composer delivery', a
   const f = fixture({draft:'existing draft'}); t.after(() => f.dom.window.close()); await wait(200);
   const composer = new URLSearchParams(new URL(f.w.document.querySelector('iframe').src).hash.slice(1)).get('composer');
   assert.equal((await f.deliver({composer})).ok,false); assert.equal(f.editor.textContent,'existing draft');
-  const draft = f.editor.parentElement.querySelector('.slackenc-native-draft');
-  const remove = draft.querySelector('button');
-  assert.equal(draft.hidden,false);
-  assert.equal(draft.querySelector('pre').textContent,'existing draft');
-  f.editor.textContent = '<img src=x> new draft';
-  remove.click();
-  assert.equal(f.editor.textContent,'<img src=x> new draft');
-  assert.equal(draft.querySelector('pre').textContent,'<img src=x> new draft');
-  assert.equal(draft.querySelector('img'),null);
-  remove.click();
-  assert.equal(f.editor.textContent,'');
-  assert.equal(draft.hidden,true);
+  assert.equal(f.editor.nextElementSibling.tagName,'IFRAME');
+  f.editor.textContent = '';
   assert.equal((await f.deliver({composer,text:'plaintext'})).ok,false);
   assert.equal((await f.deliver({composer:'stale'})).ok,false); assert.equal(f.sent.length,0);
 });
@@ -228,7 +213,6 @@ test('invalidation during insertion stops delivery before clicking send', async 
   assert.equal(result.ok,false); assert.match(result.error,/重新整理/);
   assert.equal(f.sent.length,0);
   assert.equal(f.editor.textContent,cipher);
-  assert.equal(f.w.document.querySelector('.slackenc-native-draft pre').textContent,cipher);
   assert.equal(f.editor.closest('.p-message_input').classList.contains('slackenc-hidden'),false);
   assert.equal(f.editor.closest('.p-message_input').classList.contains('slackenc-sending'),false);
 });
