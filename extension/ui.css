@@ -46,3 +46,9 @@ button:disabled { opacity: .5; cursor: default; } .secondary { background: #666;
   mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M5 7V5a3 3 0 0 1 6 0v2M4.5 7.5h7a1 1 0 0 1 1 1V13h-9V8.5a1 1 0 0 1 1-1Z' fill='none' stroke='black' stroke-width='1.2' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 .placeholder-hash { width: auto; vertical-align: baseline; }
+
+.key-list { list-style: none; margin: 0; padding: 0; }
+.key-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 8px 0; border-bottom: 1px solid light-dark(#ddd, #555); }
+.key-default { font-size: 12px; }
+.key-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-inline-start: auto; }
+.key-actions button { padding: 4px 8px; }
