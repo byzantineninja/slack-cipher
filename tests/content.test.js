@@ -23,9 +23,9 @@ function fixture({draft = '', decryptError = false, decryptScope = scope, noKey 
       if (message.type === 'decrypt') { decryptRequests.push(message); return decryptError || message.scope !== decryptScope ? {ok:false,error:'尚未設定金鑰或頻道不符'} : {ok:true,text:'<img src=x onerror=alert(1)>秘密'}; }
     }}
   };
-  w.document.execCommand = (command, _, text) => { assert.equal(command,'insertText'); const selected = w.getSelection().getRangeAt(0).commonAncestorContainer;
+  w.document.execCommand = (command, _, text) => { assert.ok(['insertText','delete'].includes(command)); const selected = w.getSelection().getRangeAt(0).commonAncestorContainer;
     const target = (selected.nodeType === 1 ? selected : selected.parentElement).closest('.ql-editor');
-    target.textContent = text; return true; };
+    target.textContent = command === 'delete' ? '' : text; return true; };
   w.document.addEventListener('click', event => {
     if (!event.target.matches('[data-qa="texty_send_button"]')) return;
     const target = event.target.parentElement.querySelector('.ql-editor');
@@ -34,10 +34,21 @@ function fixture({draft = '', decryptError = false, decryptScope = scope, noKey 
   w.eval(script);
   return {dom,w,editor,sent,sentTargets,decryptRequests,get runtimeCalls() { return runtimeCalls; },rejectNextRequest:() => { rejectNext = true; },setOverlay:async value => { enabled = value; listener({type:'settings-changed',overlayVisible:value},{id:'test'},() => {}); },deliver:message => new Promise(resolve => listener({type:'deliver',encrypted:true,text:cipher,scope,...message},{id:'test'},resolve))};
 }
-test('replace native composer, safely render plaintext, deliver ciphertext and restore on navigation', async t => {
+test('keep native composer available, safely render plaintext, deliver ciphertext and restore on navigation', async t => {
   const f = fixture(); t.after(() => f.dom.window.close()); await wait(250);
-  const root = f.editor.closest('.p-message_input'); assert.ok(root.classList.contains('slackenc-hidden'));
-  const frame = f.w.document.querySelector('iframe'); assert.ok(frame);
+  const root = f.editor.closest('.p-message_input'); assert.equal(root.classList.contains('slackenc-hidden'),false);
+  const frame = f.w.document.querySelector('iframe'); assert.equal(f.editor.previousElementSibling,frame.parentElement);
+  assert.ok(f.editor.classList.contains('slackenc-editor-covered'));
+  const mode = frame.parentElement.querySelector('button');
+  mode.click();
+  assert.equal(frame.hidden,true);
+  assert.equal(f.editor.classList.contains('slackenc-editor-covered'),false);
+  f.editor.textContent = '從 Slack 原生輸入框送出';
+  root.querySelector('[data-qa="texty_send_button"]').click();
+  assert.deepEqual(f.sent.splice(0),['從 Slack 原生輸入框送出']);
+  mode.click();
+  assert.equal(frame.hidden,false);
+  assert.ok(f.editor.classList.contains('slackenc-editor-covered'));
   const params = new URL(frame.src).hash.slice(1), composer = new URLSearchParams(params).get('composer');
   const view = f.w.document.querySelector('.slackenc-plaintext');
   assert.equal(view.textContent,'<img src=x onerror=alert(1)>秘密'); assert.equal(view.querySelector('img'),null);
@@ -46,14 +57,25 @@ test('replace native composer, safely render plaintext, deliver ciphertext and r
   f.w.history.pushState({},'', '/client/T123/C999'); f.w.dispatchEvent(new f.w.PopStateEvent('popstate')); await wait(200);
   assert.ok(f.w.document.querySelector('iframe')); assert.equal(f.w.document.querySelector('.slackenc-plaintext'),null);
   assert.equal(new URLSearchParams(new URL(f.w.document.querySelector('iframe').src).hash.slice(1)).get('scope'),'T123/C999');
-  assert.equal(root.classList.contains('slackenc-hidden'),true);
+  assert.equal(root.classList.contains('slackenc-hidden'),false);
   assert.equal((await f.deliver({composer})).ok,false);
 });
 test('preserve native drafts and reject plaintext or stale composer delivery', async t => {
   const f = fixture({draft:'existing draft'}); t.after(() => f.dom.window.close()); await wait(200);
   const composer = new URLSearchParams(new URL(f.w.document.querySelector('iframe').src).hash.slice(1)).get('composer');
   assert.equal((await f.deliver({composer})).ok,false); assert.equal(f.editor.textContent,'existing draft');
-  f.editor.textContent = '';
+  const draft = f.editor.parentElement.querySelector('.slackenc-native-draft');
+  const remove = draft.querySelector('button');
+  assert.equal(draft.hidden,false);
+  assert.equal(draft.querySelector('pre').textContent,'existing draft');
+  f.editor.textContent = '<img src=x> new draft';
+  remove.click();
+  assert.equal(f.editor.textContent,'<img src=x> new draft');
+  assert.equal(draft.querySelector('pre').textContent,'<img src=x> new draft');
+  assert.equal(draft.querySelector('img'),null);
+  remove.click();
+  assert.equal(f.editor.textContent,'');
+  assert.equal(draft.hidden,true);
   assert.equal((await f.deliver({composer,text:'plaintext'})).ok,false);
   assert.equal((await f.deliver({composer:'stale'})).ok,false); assert.equal(f.sent.length,0);
 });
@@ -66,19 +88,19 @@ test('recycled message nodes discard old plaintext; missing key retains original
   assert.match(g.w.document.querySelector('.slackenc-error').textContent,/尚未設定金鑰/);
 });
 
-test('every DM, group DM and channel stays protected even with no key or worker', async t => {
+test('native input stays available in DMs, group DMs and channels without a key or worker', async t => {
   for (const workerDown of [false,true]) {
     const f = fixture({noKey:true,workerDown}); t.after(() => f.dom.window.close());
     for (const conversation of ['C789','D789','G789']) {
       f.w.history.pushState({},'', `/client/T123/${conversation}`);
       f.w.dispatchEvent(new f.w.PopStateEvent('popstate')); await wait(180);
       assert.ok(f.w.document.querySelector('iframe'));
-      assert.ok(f.editor.closest('.p-message_input').classList.contains('slackenc-hidden'));
+      assert.equal(f.editor.closest('.p-message_input').classList.contains('slackenc-hidden'),false);
     }
   }
 });
 
-test('overlay visibility restores native input, keeps decryption, and rejects stale deliveries', async t => {
+test('overlay visibility toggles only the extension input, keeps decryption, and rejects stale deliveries', async t => {
   const f = fixture(); t.after(() => f.dom.window.close()); await wait(200);
   const old = new URLSearchParams(new URL(f.w.document.querySelector('iframe').src).hash.slice(1)).get('composer');
   await f.setOverlay(false); await wait(200);
@@ -88,7 +110,7 @@ test('overlay visibility restores native input, keeps decryption, and rejects st
   assert.equal((await f.deliver({composer:old})).ok,false);
   await f.setOverlay(true); await wait(200);
   assert.ok(f.w.document.querySelector('iframe'));
-  assert.ok(f.editor.closest('.p-message_input').classList.contains('slackenc-hidden'));
+  assert.equal(f.editor.closest('.p-message_input').classList.contains('slackenc-hidden'),false);
 });
 
 function addThread(f, {channel = 'C789', thread = '1793685658.887849', knownClass = true, rootOnly = false} = {}) {
@@ -109,7 +131,7 @@ test('thread pane has its own composer and uses its channel rather than the main
   assert.equal(params.get('scope'),'T123/C789');
   assert.equal(params.get('thread'),'1793685658.887849');
   assert.match(frame.title,/對話串/);
-  assert.ok(thread.root.classList.contains('slackenc-hidden'));
+  assert.equal(thread.root.classList.contains('slackenc-hidden'),false);
   assert.ok(f.decryptRequests.some(message => message.scope === 'T123/C789'));
   const result = await f.deliver({composer:params.get('composer'),scope:'T123/C789'});
   assert.equal(result.ok,true); assert.equal(f.sentTargets[0],thread.editor);
@@ -137,21 +159,21 @@ test('switching a reused thread pane rejects the old composer before DOM observa
 test('discover thread wrappers without main input classes and identify new threads by root permalink', async t => {
   const f = fixture(); t.after(() => f.dom.window.close()); await wait(200);
   const thread = addThread(f,{knownClass:false}); await wait(220);
-  assert.ok(thread.root.classList.contains('slackenc-hidden'));
+  assert.equal(thread.root.classList.contains('slackenc-hidden'),false);
   thread.pane.remove();
   const fresh = addThread(f,{rootOnly:true}); await wait(220);
   const frame = [...f.w.document.querySelectorAll('iframe')].find(node => frameParams(node).get('thread'));
   assert.equal(frameParams(frame).get('thread'),'1793685658.887849');
-  assert.ok(fresh.root.classList.contains('slackenc-hidden'));
+  assert.equal(fresh.root.classList.contains('slackenc-hidden'),false);
 });
-test('unidentified thread stays covered and cannot send to the main channel', async t => {
+test('unidentified thread keeps its original input and cannot send to the main channel', async t => {
   const f = fixture(); t.after(() => f.dom.window.close()); await wait(200);
   const thread = addThread(f); thread.link.remove(); await wait(220);
-  const frame = thread.root.nextElementSibling;
+  const frame = thread.root.querySelector('iframe');
   const id = frameParams(frame).get('composer');
   assert.equal(frameParams(frame).get('scope'),'');
   assert.equal((await f.deliver({composer:id})).ok,false);
-  await wait(220); assert.equal(thread.root.nextElementSibling,frame);
+  await wait(220); assert.equal(thread.root.querySelector('iframe'),frame);
   assert.equal(f.sent.length,0);
 });
 
@@ -177,7 +199,7 @@ test('invalidated runtime stops old scans, preserves drafts, and shows a single 
   assert.equal(f.w.document.querySelectorAll('.slackenc-reload-notice').length,1);
   assert.equal(f.w.document.querySelector('iframe'),frame);
   assert.equal(f.editor.textContent,'native draft');
-  assert.ok(f.editor.closest('.p-message_input').classList.contains('slackenc-hidden'));
+  assert.equal(f.editor.closest('.p-message_input').classList.contains('slackenc-hidden'),false);
   assert.equal(f.w.document.querySelector('.slackenc-plaintext'),null);
   assert.equal((await f.deliver({composer:old})).ok,false);
   await wait(1100);
@@ -206,7 +228,8 @@ test('invalidation during insertion stops delivery before clicking send', async 
   assert.equal(result.ok,false); assert.match(result.error,/重新整理/);
   assert.equal(f.sent.length,0);
   assert.equal(f.editor.textContent,cipher);
-  assert.ok(f.editor.closest('.p-message_input').classList.contains('slackenc-hidden'));
+  assert.equal(f.w.document.querySelector('.slackenc-native-draft pre').textContent,cipher);
+  assert.equal(f.editor.closest('.p-message_input').classList.contains('slackenc-hidden'),false);
   assert.equal(f.editor.closest('.p-message_input').classList.contains('slackenc-sending'),false);
 });
 
@@ -217,7 +240,7 @@ test('explicit plaintext delivery keeps the overlay visible and requires a valid
   assert.equal((await f.deliver({composer,encrypted:false,text:plain})).ok,true);
   assert.deepEqual(f.sent,[plain]);
   assert.ok(f.w.document.querySelector('iframe'));
-  assert.ok(f.editor.closest('.p-message_input').classList.contains('slackenc-hidden'));
+  assert.equal(f.editor.closest('.p-message_input').classList.contains('slackenc-hidden'),false);
   assert.equal((await f.deliver({composer,encrypted:true,text:plain})).ok,false);
   assert.equal((await f.deliver({composer,encrypted:undefined,text:plain})).ok,false);
   assert.equal(f.sent.length,1);
@@ -226,7 +249,7 @@ test('explicit plaintext delivery keeps the overlay visible and requires a valid
 test('fresh Slack sidebar threads resolve without a known wrapper or thread_ts parameter', async t => {
   const f = fixture(); t.after(() => f.dom.window.close()); await wait(200);
   const thread = addThread(f,{knownClass:false,rootOnly:true,channel:'D789'}); await wait(220);
-  const frame = thread.root.nextElementSibling, params = frameParams(frame);
+  const frame = thread.root.querySelector('iframe'), params = frameParams(frame);
   assert.equal(params.get('scope'),'T123/D789');
   assert.equal(params.get('thread'),'1793685658.887849');
   assert.ok(f.decryptRequests.some(message => message.scope === 'T123/D789'));
@@ -276,10 +299,10 @@ test('conversation pane keeps main, sidebar, nested conversation and thread scop
   thread.pane.querySelector('[data-qa="message-text"]').replaceWith(row);
   row.innerHTML = `<div data-qa="message-text">${cipher}</div>`;
   sidebar.pane.append(thread.pane); await wait(220);
-  const mainParams = frameParams(f.editor.closest('.p-message_input').nextElementSibling);
-  const sideParams = frameParams(sidebar.root.nextElementSibling);
-  const nestedParams = frameParams(nested.root.nextElementSibling);
-  const threadParams = frameParams(thread.root.nextElementSibling);
+  const mainParams = frameParams(f.editor.closest('.p-message_input').querySelector('iframe'));
+  const sideParams = frameParams(sidebar.root.querySelector('iframe'));
+  const nestedParams = frameParams(nested.root.querySelector('iframe'));
+  const threadParams = frameParams(thread.root.querySelector('iframe'));
   assert.equal(mainParams.get('scope'),scope);
   assert.equal(sideParams.get('scope'),'T123/D789'); assert.equal(sideParams.get('thread'),'');
   assert.equal(nestedParams.get('scope'),'T123/G789'); assert.equal(nestedParams.get('thread'),'');
@@ -292,14 +315,14 @@ test('conversation pane attribute-only switches reject stale delivery and discar
   const f = fixture({decryptScope:'T123/D789'}); t.after(() => f.dom.window.close());
   f.w.history.replaceState({},'', '/client/T123/activity-inbox');
   const conversation = addConversation(f); await wait(350);
-  const oldFrame = conversation.root.nextElementSibling, oldParams = frameParams(oldFrame);
+  const oldFrame = conversation.root.querySelector('iframe'), oldParams = frameParams(oldFrame);
   assert.equal(oldParams.get('scope'),'T123/D789');
   assert.ok(conversation.pane.querySelector('.slackenc-plaintext'));
   conversation.row.setAttribute('data-msg-channel-id','G789');
   assert.equal((await f.deliver({composer:oldParams.get('composer'),scope:'T123/D789'})).ok,false);
   assert.equal(f.sent.length,0);
   await wait(220);
-  const nextParams = frameParams(conversation.root.nextElementSibling);
+  const nextParams = frameParams(conversation.root.querySelector('iframe'));
   assert.equal(nextParams.get('scope'),'T123/G789');
   assert.notEqual(nextParams.get('composer'),oldParams.get('composer')); assert.equal(oldFrame.isConnected,false);
   assert.equal(conversation.pane.querySelector('.slackenc-plaintext'),null);
@@ -328,7 +351,7 @@ test('conversation switch after ciphertext insertion stops before clicking send 
   const f = fixture(); t.after(() => f.dom.window.close());
   f.w.history.replaceState({},'', '/client/T123/activity-inbox');
   const conversation = addConversation(f); await wait(220);
-  const params = frameParams(conversation.root.nextElementSibling);
+  const params = frameParams(conversation.root.querySelector('iframe'));
   const insert = f.w.document.execCommand;
   f.w.document.execCommand = (...args) => {
     const result = insert(...args); conversation.row.setAttribute('data-msg-channel-id','G789'); return result;
@@ -338,7 +361,7 @@ test('conversation switch after ciphertext insertion stops before clicking send 
   assert.equal(conversation.editor.textContent,cipher);
   assert.equal(conversation.root.classList.contains('slackenc-sending'),false);
 });
-test('conversation pane with missing, invalid or conflicting IDs stays covered without using the main route', async t => {
+test('conversation pane with missing, invalid or conflicting IDs keeps its native input without using the main route', async t => {
   for (const kind of ['missing','empty','invalid','conflicting','no messages']) {
     const f = fixture(); t.after(() => f.dom.window.close());
     const conversation = addConversation(f);
@@ -348,9 +371,9 @@ test('conversation pane with missing, invalid or conflicting IDs stays covered w
     if (kind === 'conflicting') { const other = conversation.row.cloneNode(true); other.setAttribute('data-msg-channel-id','C999'); conversation.row.after(other); }
     if (kind === 'no messages') conversation.row.remove();
     await wait(220);
-    const params = frameParams(conversation.root.nextElementSibling);
+    const params = frameParams(conversation.root.querySelector('iframe'));
     assert.equal(params.get('scope'),'',kind);
-    assert.ok(conversation.root.classList.contains('slackenc-hidden'),kind);
+    assert.equal(conversation.root.classList.contains('slackenc-hidden'),false,kind);
     assert.equal(conversation.pane.querySelector('.slackenc-plaintext'),null,kind);
     assert.equal((await f.deliver({composer:params.get('composer'),scope:''})).ok,false,kind);
     assert.equal(f.sent.length,0,kind);
@@ -362,20 +385,20 @@ test('conversation pane ignores other conversation links and attributes inside m
   const conversation = addConversation(f);
   conversation.row.querySelector('[data-qa="message-text"]').innerHTML = '<a href="https://example.slack.com/archives/C999/p1793685658887849?thread_ts=1793685658.887849">reference</a><span data-msg-channel-id="C999">reference</span>';
   await wait(220);
-  const params = frameParams(conversation.root.nextElementSibling);
+  const params = frameParams(conversation.root.querySelector('iframe'));
   assert.equal(params.get('scope'),'T123/D789'); assert.equal(params.get('thread'),'');
 });
 test('conversation pane resolves metadata that arrives after its input', async t => {
   const f = fixture(); t.after(() => f.dom.window.close());
   f.w.history.replaceState({},'', '/client/T123/activity-inbox');
   const conversation = addConversation(f); conversation.row.removeAttribute('data-msg-channel-id'); await wait(350);
-  assert.equal(frameParams(conversation.root.nextElementSibling).get('scope'),'');
+  assert.equal(frameParams(conversation.root.querySelector('iframe')).get('scope'),'');
   conversation.row.setAttribute('data-msg-channel-id','D789'); await wait(220);
-  assert.equal(frameParams(conversation.root.nextElementSibling).get('scope'),'T123/D789');
+  assert.equal(frameParams(conversation.root.querySelector('iframe')).get('scope'),'T123/D789');
 });
 test('conversation pane on the full conversation route keeps URL fallback when no messages exist', async t => {
   const f = fixture(); t.after(() => f.dom.window.close());
   const conversation = addConversation(f,{dialog:false}); conversation.row.remove(); await wait(220);
-  const params = frameParams(conversation.root.nextElementSibling);
+  const params = frameParams(conversation.root.querySelector('iframe'));
   assert.equal(params.get('scope'),scope); assert.equal(params.get('thread'),'');
 });

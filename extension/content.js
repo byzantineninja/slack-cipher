@@ -16,8 +16,6 @@
     clearTimeout(scanTimer); clearInterval(pollTimer); observer?.disconnect();
     window.removeEventListener('popstate', schedule);
     restoreMessages();
-    // Keep existing drafts visible and native composers protected until reload.
-    for (const {root} of composers.values()) root.classList.remove('slackenc-sending');
     const notice = document.createElement('div'); notice.className = 'slackenc-reload-notice'; notice.setAttribute('role','alert');
     const text = document.createElement('span'); text.textContent = reloadMessage;
     const button = document.createElement('button'); button.textContent = '重新整理 Slack';
@@ -108,21 +106,43 @@
       throw error;
     }
   }
+  function removeComposer({root, editor, controls}) {
+    root.classList.remove('slackenc-secure');
+    editor.classList.remove('slackenc-editor-covered');
+    controls.remove();
+  }
   function restoreComposers() {
-    for (const {root,frame} of composers.values()) { root.classList.remove('slackenc-hidden'); frame.remove(); }
-    for (const root of document.querySelectorAll('[data-slackenc-composer]')) {
-      root.classList.remove('slackenc-hidden', 'slackenc-sending'); root.removeAttribute('data-slackenc-composer');
-    }
-    for (const frame of document.querySelectorAll('.slackenc-frame')) frame.remove();
+    for (const item of composers.values()) removeComposer(item);
     composers.clear();
   }
   function restoreMessages() {
     for (const [node, record] of rendered) { node.classList.remove('slackenc-hidden'); record.view.remove(); }
     rendered.clear();
   }
+  function nativeDraft(editor) {
+    return editor.innerText ?? editor.textContent;
+  }
+  function selectEditor(editor) {
+    editor.focus();
+    const selection = window.getSelection(), range = document.createRange();
+    range.selectNodeContents(editor);
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+  function updateNativeDraft({root, editor, draft, preview}) {
+    const value = nativeDraft(editor);
+    draft.hidden = !value.trim() || root.classList.contains('slackenc-sending');
+    if (preview.textContent !== value) preview.textContent = value;
+  }
   function installComposers() {
     for (const [id,item] of composers) {
-      if (!item.root.isConnected || !item.editor.isConnected || !sameContext(item)) { item.root.classList.remove('slackenc-hidden'); item.frame.remove(); composers.delete(id); }
+      if (!item.root.contains(item.editor) || !item.controls.isConnected ||
+          item.controls.parentElement !== item.editor.parentElement || !sameContext(item)) {
+        removeComposer(item);
+        composers.delete(id);
+      } else {
+        updateNativeDraft(item);
+      }
     }
     if (!workspace() || !overlayVisible) { restoreComposers(); return; }
     document.querySelectorAll(EDITOR).forEach(editor => {
@@ -133,13 +153,62 @@
       const frame = document.createElement('iframe');
       frame.className = 'slackenc-frame'; frame.title = target?.thread ? 'Slack Cipher 對話串安全輸入框' : 'Slack Cipher 安全輸入框';
       frame.src = composerUrl + '#' + new URLSearchParams({scope:target?.scope || '', thread:target?.thread || '', composer:id});
-      // Preserve any pre-existing native draft rather than silently replacing it.
-      if (editor.textContent.trim()) {
-        frame.title += '（原生草稿仍保留，請先處理草稿）';
-      }
-      root.setAttribute('data-slackenc-composer', id);
-      root.classList.add('slackenc-hidden'); root.after(frame);
-      composers.set(id, {root,editor,frame,scope:target?.scope || '',thread:target?.thread || '',pane:target?.pane || null,busy:false});
+
+      const controls = document.createElement('div');
+      controls.className = 'slackenc-controls';
+      const mode = document.createElement('button');
+      mode.type = 'button';
+      mode.textContent = '使用 Slack 原生輸入';
+      const draft = document.createElement('div');
+      draft.className = 'slackenc-native-draft';
+      const label = document.createElement('strong');
+      label.textContent = 'Slack 原生草稿或待確認密文';
+      const preview = document.createElement('pre');
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = '刪除原生草稿';
+      const status = document.createElement('span');
+      status.setAttribute('role', 'status');
+      draft.append(label, preview, remove, status);
+      controls.append(mode, draft, frame);
+
+      const item = {root,editor,frame,controls,draft,preview,scope:target?.scope || '',thread:target?.thread || '',pane:target?.pane || null};
+      mode.addEventListener('click', () => {
+        if (!controls.isConnected || !sameContext(item) || root.classList.contains('slackenc-sending')) return;
+        const native = !root.classList.toggle('slackenc-secure');
+        editor.classList.toggle('slackenc-editor-covered', !native);
+        frame.hidden = native;
+        preview.hidden = native;
+        mode.textContent = native ? '使用加密輸入' : '使用 Slack 原生輸入';
+        if (native) editor.focus();
+        else frame.focus();
+      });
+      remove.addEventListener('click', () => {
+        if (!controls.isConnected || !root.contains(editor) || !sameContext(item) ||
+            root.classList.contains('slackenc-sending') || draft.hidden) return;
+        if (nativeDraft(editor) !== preview.textContent) {
+          updateNativeDraft(item);
+          status.textContent = '原生草稿已變更，請確認目前內容';
+          return;
+        }
+        editor.classList.add('slackenc-editing');
+        try {
+          selectEditor(editor);
+          document.execCommand('delete');
+          status.textContent = nativeDraft(editor).trim() ? '無法刪除原生草稿' : '';
+        } catch {
+          status.textContent = '無法刪除原生草稿';
+        } finally {
+          editor.classList.remove('slackenc-editing');
+          updateNativeDraft(item);
+          mode.focus();
+        }
+      });
+      root.classList.add('slackenc-secure');
+      editor.classList.add('slackenc-editor-covered');
+      editor.before(controls);
+      composers.set(id, item);
+      updateNativeDraft(item);
     });
   }
   function readMessages() {
@@ -177,13 +246,14 @@
     if (workspace()) readMessages();
   }
   function schedule() { if (!stopped && !scheduled) { scheduled = true; scanTimer = setTimeout(scan, 100); } }
-  // Guard hidden native composers against accidental plaintext input or submission.
+  // Prevent native input from interfering while Slack handles an extension delivery.
   for (const type of ['keydown','beforeinput','paste','drop','click','submit']) {
     document.addEventListener(type, event => {
-      if (!event.isTrusted || !overlayVisible || !workspace()) return;
-      const editor = event.target instanceof Element && event.target.closest(EDITOR);
-      const root = editor ? composerRoot(editor) : [...composers.values()].find(item => item.root.contains(event.target))?.root;
-      if (root) { event.preventDefault(); event.stopImmediatePropagation(); }
+      if (!event.isTrusted || !(event.target instanceof Element)) return;
+      const nativeSend = event.target.closest(SEND);
+      if (event.target.closest('.slackenc-sending') || nativeSend?.closest('.slackenc-secure')) {
+        event.preventDefault(); event.stopImmediatePropagation();
+      }
     }, true);
   }
   const onMessage = (message, sender, respond) => {
@@ -199,21 +269,20 @@
     const item = composers.get(message.composer);
     async function deliver() {
       if (!runtimeAvailable()) throw new Error(reloadMessage);
-      if (!overlayVisible || !item || !item.scope || item.busy || item.scope !== message.scope || !sameContext(item) || !item.editor.isConnected) throw new Error('頻道或輸入框已變更，草稿已保留');
+      if (!overlayVisible || !item || !item.scope || !item.frame.isConnected || item.frame.hidden || item.root.classList.contains('slackenc-sending') || item.scope !== message.scope || !sameContext(item) || !item.editor.isConnected) throw new Error('頻道或輸入框已變更，草稿已保留');
       if (typeof message.encrypted !== 'boolean' || typeof message.text !== 'string' || !message.text.trim()) throw new Error('無效的訊息送出模式');
       if (message.encrypted && !/^(?:⚿:[A-Za-z0-9]{12}:[\u4e00-\u8dff]+[\u4e00-\u4e0d]|[\u3400-\u4dbf]{13}[\u4e00-\u8dff]+[\u3400-\u4dbf])$/.test(message.text)) throw new Error('拒絕傳送非密文');
-      if (item.editor.textContent.trim()) throw new Error('Slack 原生輸入框有草稿或待確認密文。請暫時停用擴充套件並處理草稿後重試');
-      item.busy = true;
+      if (nativeDraft(item.editor).trim()) throw new Error('Slack 原生輸入框有草稿或待確認密文。請先使用「刪除原生草稿」或切回 Slack 原生輸入處理');
       try {
         item.root.classList.add('slackenc-sending');
-        item.editor.focus();
-        const selection = window.getSelection(), range = document.createRange();
-        range.selectNodeContents(item.editor); selection.removeAllRanges(); selection.addRange(range);
+        item.editor.classList.add('slackenc-editing');
+        updateNativeDraft(item);
+        selectEditor(item.editor);
         // execCommand updates Slack's contenteditable model and emits its input event.
         if (!document.execCommand('insertText', false, message.text)) throw new Error('無法填入 Slack 輸入框');
         await new Promise(resolve => setTimeout(resolve, 100));
         if (!runtimeAvailable()) throw new Error(reloadMessage);
-        if (!overlayVisible || !sameContext(item) || !item.editor.isConnected || (item.editor.innerText ?? item.editor.textContent).trim() !== message.text.trim()) throw new Error('Slack 輸入內容不符，已停止送出');
+        if (!overlayVisible || !item.frame.isConnected || !sameContext(item) || !item.editor.isConnected || (item.editor.innerText ?? item.editor.textContent).trim() !== message.text.trim()) throw new Error('Slack 輸入內容不符，已停止送出');
         const button = item.root.querySelector(SEND);
         if (!button || button.disabled || button.getAttribute('aria-disabled') === 'true') throw new Error('找不到可用的 Slack 送出按鈕');
         button.click();
@@ -225,14 +294,19 @@
           if (!item.editor.textContent.trim()) return;
         }
         throw new Error('Slack 尚未清空密文草稿，請確認是否送達；不會自動重送');
-      } finally { item.root.classList.remove('slackenc-sending'); item.frame.focus(); item.busy = false; }
+      } finally {
+        item.editor.classList.remove('slackenc-editing');
+        item.root.classList.remove('slackenc-sending');
+        if (item.controls.isConnected && sameContext(item)) updateNativeDraft(item);
+        item.frame.focus();
+      }
     }
     deliver().then(() => reply({ok:true}), error => reply({ok:false,error:error.message}));
     return true;
   };
   async function refresh() {
     try { const state = await request({type:'state'}); overlayVisible = state.overlayVisible !== false; restoreMessages(); schedule(); }
-    catch { /* Existing protected composers stay blocked if the worker is unavailable. */ }
+    catch { /* Composer delivery requires a response from the worker. */ }
   }
   try {
     extensionId = chrome.runtime.id;
