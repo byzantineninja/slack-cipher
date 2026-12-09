@@ -5,8 +5,8 @@ import {JSDOM} from 'jsdom';
 const html = await readFile(new URL('../extension/composer.html',import.meta.url),'utf8');
 const script = await readFile(new URL('../extension/composer.js',import.meta.url),'utf8');
 const settle = () => new Promise(resolve => setTimeout(resolve,20));
-function fixture(t, {key = 'abcdefghijkl', thread = '', nativeDraft = '', placeholder = ''} = {}) {
-  const dom = new JSDOM(html,{url:`https://extension.test/composer.html#scope=T123%2FC456&composer=test&thread=${thread}&placeholder=${encodeURIComponent(placeholder)}`,runScripts:'outside-only'});
+function fixture(t, {key = 'abcdefghijkl', thread = '', nativeDraft = '', placeholder = '', placeholderParts = []} = {}) {
+  const dom = new JSDOM(html,{url:`https://extension.test/composer.html#scope=T123%2FC456&composer=test&thread=${thread}&placeholder=${encodeURIComponent(placeholder)}&placeholderParts=${encodeURIComponent(JSON.stringify(placeholderParts))}`,runScripts:'outside-only'});
   t.after(() => dom.window.close());
   const {window:w} = dom, sent = [];
   let rejectSend = false;
@@ -57,4 +57,30 @@ test('uses the Slack placeholder and clears the displayed native draft without s
   assert.equal(panel.hidden,true);
   assert.equal(text.value,'新的訊息');
   assert.equal(f.sent.length,0);
+});
+
+test('renders Slack icons in their original placeholder order as images', async t => {
+  const f = fixture(t,{
+    placeholder:'訊息 Johnny jmake1211',
+    placeholderParts:[
+      '訊息 ', {marker:'lock'}, {marker:'hash'}, {svg:'<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0h10v10z"/></svg>'},
+      ' Johnny ', {src:'https://emoji.slack-edge.com/T123/cake.png'},
+      ' jmake1211', {src:'https://example.test/image.png',label:' 蛋糕'}
+    ]
+  });
+  await settle();
+  const text = f.w.document.querySelector('textarea');
+  const rich = text.nextElementSibling;
+  assert.equal(text.placeholder,'訊息 Johnny jmake1211');
+  assert.ok(text.parentElement.classList.contains('has-rich-placeholder'));
+  const [prefix, lock, hash, svg, name, emoji, handle, fallback] = rich.childNodes;
+  assert.equal(prefix.textContent,'訊息 ');
+  assert.ok(lock.classList.contains('placeholder-lock'));
+  assert.equal(hash.textContent,'#');
+  assert.match(svg.style.backgroundImage,/data:image\/svg\+xml/);
+  assert.equal(name.textContent,' Johnny ');
+  assert.match(emoji.style.backgroundImage,/emoji\.slack-edge\.com/);
+  assert.equal(handle.textContent,' jmake1211');
+  assert.equal(fallback.textContent,' 蛋糕');
+  assert.equal(rich.querySelector('svg'),null);
 });

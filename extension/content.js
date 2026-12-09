@@ -4,6 +4,18 @@
   const THREAD = '.p-thread_view, .p-thread_flexpane, .p-threads_view__thread, [data-qa="thread_view"], [data-qa="thread_flexpane"]';
   const CONVERSATION = '.p-view_contents';
   const MESSAGE = '[data-qa="message-text"], .c-message_kit__text';
+  const PLACEHOLDER = '.ql-placeholder, [class*="texty_input__placeholder"], [data-qa="texty_placeholder"], [data-qa="texty_input_placeholder"]';
+  const LOCK_ICON = [
+    '[class*="icon--lock"]', '[class*="icon--channel-private"]', '[data-icon="lock"]', '[data-icon="lock-small"]',
+    '[data-qa="lock"]', '[data-qa*="channel_lock"]', '[data-qa*="private_channel_icon"]', '[data-qa="private-channel-icon"]',
+    'use[href*="lock"]', 'use[xlink\\:href*="lock"]'
+  ].join(', ');
+  const HASH_ICON = [
+    '[class*="icon--channel"]', '[class*="icon--hashtag"]', '[class*="icon--hash"]',
+    '[data-icon="channel"]', '[data-icon="hashtag"]', '[data-icon="hash"]',
+    '[data-qa="channel_hash"]', 'use[href*="hashtag"]', 'use[href*="hash"]'
+  ].join(', ');
+  const CHANNEL_HEADER = '.p-view_header__channel_title, [data-qa="channel_header"], [data-qa="channel_name"], [data-qa="channel_name_button"]';
   const SEND = '[data-qa="texty_send_button"]';
   const composers = new Map();
   const rendered = new Map();
@@ -136,6 +148,75 @@
     selection.removeAllRanges();
     selection.addRange(range);
   }
+  function channelIcon(node) {
+    if (node.matches(LOCK_ICON)) return 'lock';
+    if (node.matches(HASH_ICON)) return 'hash';
+    const symbol = node.querySelector('use');
+    if (symbol?.matches(LOCK_ICON)) return 'lock';
+    if (symbol?.matches(HASH_ICON)) return 'hash';
+    return '';
+  }
+  function placeholderParts(node) {
+    if (!node) return [];
+    if (node.nodeType === Node.TEXT_NODE) return [node.textContent];
+    if (!(node instanceof Element)) return [];
+    const marker = channelIcon(node);
+    if (node.namespaceURI === 'http://www.w3.org/2000/svg' && node.localName === 'svg') {
+      if (marker && node.querySelector('use')) return [{marker}];
+      const svg = new XMLSerializer().serializeToString(node);
+      const label = node.getAttribute('aria-label') || '';
+      return svg.length <= 8000 ? [{svg,label,marker}] : [label];
+    }
+    if (node instanceof HTMLImageElement) return [{src:node.currentSrc || node.src,label:node.alt}];
+    if (node.matches('[data-stringify-emoji], [class*="emoji"], [class*="icon"]')) {
+      const style = getComputedStyle(node);
+      const background = style.backgroundImage.match(/^url\("?(.*?)"?\)$/)?.[1];
+      const mask = style.maskImage?.match(/^url\("?(.*?)"?\)$/)?.[1];
+      const label = node.getAttribute('aria-label') || '';
+      if (background) return [{src:background,label,marker,position:style.backgroundPosition,size:style.backgroundSize}];
+      if (mask) return [{src:mask,label,marker,mask:true}];
+    }
+    const children = Array.from(node.childNodes).flatMap(placeholderParts);
+    return marker && !children.some(part => typeof part === 'object') ? [{marker}, ...children] : children;
+  }
+  function headerChannelMarker(placeholder, root, target) {
+    if (!target?.scope || target.thread || !/\/[CG]/.test(target.scope)) return null;
+    const name = placeholder.match(/[^\s]+$/)?.[0];
+    if (!name || name.startsWith('#')) return null;
+    // Slack exposes the public channel prefix in the header's accessible name.
+    const pane = target.pane || root.closest(CONVERSATION);
+    const searchRoot = target.scope === currentScope() && !pane?.matches('[role="dialog"]') ? document : pane;
+    if (!searchRoot) return null;
+    const selector = `${CHANNEL_HEADER}, :is(.p-view_header, [role="toolbar"]) [aria-label]`;
+    for (const header of searchRoot.querySelectorAll(selector)) {
+      if (header.closest(THREAD) || header.closest(EDITOR) || header.closest(MESSAGE)) continue;
+      if (searchRoot === document && header.closest('[role="dialog"]')) continue;
+      if (pane && header.closest(CONVERSATION) && header.closest(CONVERSATION) !== pane) continue;
+      const labelledBy = (header.getAttribute('aria-labelledby') || '').split(/\s+/)
+        .map(id => document.getElementById(id)?.textContent || '').join(' ');
+      const label = header.getAttribute('aria-label') || labelledBy.trim() || header.textContent.trim();
+      if (!label) continue;
+      const tokens = label.split(/\s+/);
+      if (tokens.includes(`#${name}`)) return {marker:'hash',name};
+      if ((tokens.includes(name) || header.textContent.trim() === name) &&
+          (header.matches(LOCK_ICON) || header.querySelector(LOCK_ICON))) return {marker:'lock',name};
+    }
+    return null;
+  }
+  function composerPlaceholderParts(nativePlaceholder, placeholder, root, editor, target) {
+    const parts = placeholderParts(nativePlaceholder);
+    if (parts.some(part => part?.marker) || /(?:^|\s)#\S/.test(nativePlaceholder?.textContent || '')) return parts;
+    if (!placeholder || target?.thread || /\/D/.test(target?.scope || '') || /(?:^|\s)#\S/.test(placeholder)) return parts;
+    const icon = [...root.querySelectorAll(`${LOCK_ICON}, ${HASH_ICON}`)].find(node => !editor.contains(node));
+    const channel = icon ? {marker:channelIcon(icon),name:placeholder.match(/[^\s]+$/)?.[0]} :
+      headerChannelMarker(placeholder, root, target);
+    if (!channel?.marker || !channel.name) return parts;
+    const message = parts.length ? parts : [placeholder];
+    const index = message.findLastIndex(part => typeof part === 'string' && part.trimEnd().endsWith(channel.name));
+    if (index === -1) return message;
+    const part = message[index], offset = part.lastIndexOf(channel.name);
+    return [...message.slice(0,index), part.slice(0,offset), {marker:channel.marker}, part.slice(offset), ...message.slice(index+1)];
+  }
   function installComposers() {
     for (const [id,item] of composers) {
       if (!item.root.contains(item.editor) || !item.frame.isConnected ||
@@ -152,11 +233,15 @@
       const id = crypto.randomUUID();
       const frame = document.createElement('iframe');
       frame.className = 'slackenc-frame'; frame.title = target?.thread ? 'Slack Cipher 對話串安全輸入框' : 'Slack Cipher 安全輸入框';
-      const placeholder = editor.getAttribute('data-placeholder') || editor.getAttribute('aria-placeholder') ||
-        editor.parentElement.getAttribute('data-placeholder') || '';
-      frame.src = composerUrl + '#' + new URLSearchParams({scope:target?.scope || '', thread:target?.thread || '', composer:id, placeholder});
-
       const host = editor.parentElement;
+      const nativePlaceholder = root.querySelector(PLACEHOLDER);
+      const placeholder = nativePlaceholder?.textContent.trim() || editor.getAttribute('data-placeholder') ||
+        editor.getAttribute('aria-placeholder') || host.getAttribute('data-placeholder') || '';
+      const params = new URLSearchParams({scope:target?.scope || '', thread:target?.thread || '', composer:id, placeholder});
+      const parts = composerPlaceholderParts(nativePlaceholder, placeholder, root, editor, target);
+      if (parts.some(part => typeof part === 'object')) params.set('placeholderParts', JSON.stringify(parts));
+      frame.src = composerUrl + '#' + params;
+
       host.classList.add('slackenc-editor-host');
       root.classList.add('slackenc-secure');
       editor.classList.add('slackenc-editor-covered');

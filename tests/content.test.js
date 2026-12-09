@@ -4,6 +4,7 @@ import {readFile} from 'node:fs/promises';
 import {JSDOM} from 'jsdom';
 import {encodeCompact} from '../extension/encoding.js';
 const script = await readFile(new URL('../extension/content.js',import.meta.url),'utf8');
+const css = await readFile(new URL('../extension/content.css',import.meta.url),'utf8');
 const scope = 'T123/C456';
 const cipher = `⚿:abcdefghijkl:${encodeCompact(Uint8Array.from({length:29},(_,i) => i === 0 ? 1 : 0))}`;
 const wait = ms => new Promise(resolve => setTimeout(resolve,ms));
@@ -53,6 +54,62 @@ test('cover only the native text editor, safely render plaintext, deliver cipher
   assert.equal(new URLSearchParams(new URL(f.w.document.querySelector('iframe').src).hash.slice(1)).get('scope'),'T123/C999');
   assert.equal(root.classList.contains('slackenc-hidden'),false);
   assert.equal((await f.deliver({composer})).ok,false);
+});
+test('moves a separate Slack placeholder into the iframe and hides its original layer', async t => {
+  const f = fixture(); t.after(() => f.dom.window.close());
+  const {document} = f.w;
+  const style = document.createElement('style');
+  style.textContent = css;
+  document.head.append(style);
+  f.editor.removeAttribute('data-placeholder');
+  const placeholder = document.createElement('span');
+  placeholder.className = 'c-texty_input__placeholder';
+  placeholder.innerHTML = '訊息 <svg viewBox="0 0 16 16"><path d="M0 0h16v16z"/></svg> Johnny <img src="https://emoji.slack-edge.com/T123/cake.png" alt="蛋糕"> jmake1211';
+  f.editor.before(placeholder);
+  await wait(200);
+  const params = frameParams(document.querySelector('iframe'));
+  assert.equal(params.get('placeholder'),'訊息  Johnny  jmake1211');
+  const [prefix, lock, name, emoji, handle] = JSON.parse(params.get('placeholderParts'));
+  assert.equal(prefix,'訊息 ');
+  assert.match(lock.svg,/<path/);
+  assert.equal(name,' Johnny ');
+  assert.equal(emoji.src,'https://emoji.slack-edge.com/T123/cake.png');
+  assert.equal(handle,' jmake1211');
+  assert.equal(f.w.getComputedStyle(placeholder).display,'none');
+  await f.setOverlay(false);
+  assert.notEqual(f.w.getComputedStyle(placeholder).display,'none');
+});
+test('keeps a private channel lock that Slack renders beside the placeholder text', async t => {
+  const f = fixture(); t.after(() => f.dom.window.close());
+  const lock = f.w.document.createElement('span');
+  lock.className = 'c-icon c-icon--lock';
+  f.editor.before(lock);
+  await wait(200);
+  const params = frameParams(f.w.document.querySelector('iframe'));
+  assert.deepEqual(JSON.parse(params.get('placeholderParts')),['訊息 ',{marker:'lock'},'Slack']);
+});
+test('restores the public channel hash from the matching Slack toolbar label', async t => {
+  const f = fixture(); t.after(() => f.dom.window.close());
+  const {document} = f.w;
+  const toolbar = document.createElement('div');
+  toolbar.setAttribute('role','toolbar');
+  toolbar.innerHTML = '<button aria-label="#news 的頻道詳細資料">news</button><button aria-label="#other 的頻道詳細資料">other</button>';
+  document.body.prepend(toolbar);
+  f.editor.setAttribute('data-placeholder','在此傳送訊息給 news');
+  await wait(200);
+  const params = frameParams(document.querySelector('iframe'));
+  assert.deepEqual(JSON.parse(params.get('placeholderParts')),['在此傳送訊息給 ',{marker:'hash'},'news']);
+
+  const thread = addThread(f);
+  thread.editor.setAttribute('data-placeholder','回覆 news');
+  await wait(200);
+  assert.equal(frameParams(thread.root.querySelector('iframe')).has('placeholderParts'),false);
+
+  f.w.history.pushState({},'', '/client/T123/D999');
+  f.w.dispatchEvent(new f.w.PopStateEvent('popstate'));
+  f.editor.setAttribute('data-placeholder','訊息 news');
+  await wait(200);
+  assert.equal(frameParams(f.editor.parentElement.querySelector('iframe')).has('placeholderParts'),false);
 });
 test('preserve native drafts and reject plaintext or stale composer delivery', async t => {
   const f = fixture({draft:'existing draft'}); t.after(() => f.dom.window.close()); await wait(200);
